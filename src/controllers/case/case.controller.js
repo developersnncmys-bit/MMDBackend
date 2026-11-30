@@ -1,5 +1,5 @@
 const Case = require("../../models/case/Case");
-const { CASE_STATUSES, canonicalService } = require("../../constants/operations");
+const { CASE_STATUSES, CLOSED_NOT_DONE, canonicalService } = require("../../constants/operations");
 
 // Fields the panel may set on a case.
 const EDITABLE = [
@@ -136,8 +136,7 @@ async function ensureCaseForLead(lead) {
       serviceDetail: lead.service && lead.service !== service ? lead.service : "",
       source: lead.source || (lead.leadType === "website" ? "Website" : ""),
       city: lead.district || fd.district || lead.state || "",
-      appType: String(fd.serviceType || fd.applicationType || fd.typeOfApplication || "").toUpperCase(),
-      scheme: String(fd.scheme || fd.passportScheme || "").toUpperCase(),
+      ...leadTypeAndScheme(service, fd),
       name: lead.name,
       phone: lead.mobileNumber || "",
       email: lead.email || "",
@@ -162,12 +161,34 @@ async function ensureCaseForLead(lead) {
 // Cases created from leads before the rules above existed: fill "Handled by"
 // from the lead's owner and complete PAN Card cases. Runs once per server start.
 let leadRulesApplied = null;
+// NORMAL / TATKAL / SPECIAL — the passport application type.
+const SCHEME_RE = /^s*(normal|tatkal|tatkaal|special)s*$/i;
+
+// Type + application type (scheme) from the lead's form. Passport forms keep
+// Fresh / Re-issue in "applyingFor" and Normal / Tatkal in "appType".
+function leadTypeAndScheme(service, fd) {
+  const up = (v) => String(v || "").trim().toUpperCase();
+  const cands = [fd.appType, fd.applicationType, fd.scheme, fd.passportScheme, fd.serviceType, fd.typeOfApplication];
+  const scheme = up(cands.find((v) => SCHEME_RE.test(String(v || ""))));
+  const typeSrc = service === "Passport"
+    ? fd.applyingFor || cands.find((v) => v && !SCHEME_RE.test(String(v)))
+    : cands.slice(4).concat(cands[1]).find((v) => v && !SCHEME_RE.test(String(v)));
+  return { appType: up(typeSrc), scheme };
+}
+
 function applyLeadRulesOnce() {
   if (!leadRulesApplied) {
     leadRulesApplied = (async () => {
       const Lead = require("../../models/lead/Lead");
       // Statuses removed from the pipeline -> "In process".
       await Case.updateMany({ status: { $in: ["appointment", "applied"] } }, { $set: { status: "processing" } });
+      // Passport: NORMAL / TATKAL is the application type (scheme), not the Type column.
+      for (const c of await Case.find({ service: "Passport", appType: SCHEME_RE })) {
+        if (!c.scheme) c.scheme = c.appType.toUpperCase();
+        const lead = /^[a-f0-9]{24}$/i.test(c.leadId || "") ? await Lead.findById(c.leadId, "formData").lean() : null;
+        c.appType = String((lead && lead.formData && lead.formData.applyingFor) || "").toUpperCase();
+        await c.save();
+      }
       const cases = await Case.find({
         leadId: { $type: "string" },
         $or: [
@@ -205,7 +226,7 @@ exports.listCases = async (req, res) => {
     }
     if (service) q.service = service;
     if (status) q.status = status;
-    if (open === "1") q.status = { $nin: ["completed", "cancelled"] };
+    if (open === "1") q.status = { $nin: ["completed", ...CLOSED_NOT_DONE] };
     if (handledBy) q.handledBy = handledBy;
     if (search) {
       const rx = new RegExp(String(search).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
@@ -305,10 +326,11 @@ function summarize(rows) {
   const total = rows.length;
   const completed = byStatus.completed || 0;
   const cancelled = byStatus.cancelled || 0;
-  const live = total - cancelled; // cancelled cases don't count against completion
+  const rejected = byStatus.rejected || 0;
+  const live = total - cancelled - rejected; // cancelled / rejected cases don't count against completion
   return {
-    total, completed, cancelled,
-    open: total - completed - cancelled,
+    total, completed, cancelled, rejected,
+    open: live - completed,
     completionPct: live > 0 ? Math.round((completed / live) * 100) : 0,
     amount, completedAmount, byStatus,
     serviceFee, govtFee, completedServiceFee, completedGovtFee,
@@ -370,7 +392,7 @@ exports.getCaseStats = async (req, res) => {
     });
 
     // Everything still open, whatever month it started in (the real backlog)
-    const backlog = await Case.countDocuments({ status: { $nin: ["completed", "cancelled"] } });
+    const backlog = await Case.countDocuments({ status: { $nin: ["completed", ...CLOSED_NOT_DONE] } });
 
     return res.json({
       success: true,

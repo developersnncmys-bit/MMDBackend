@@ -11,11 +11,16 @@ const CASE_STATUSES = [
   "appointment", // appointment booked                     (sheet: "IN APPT")
   "applied",     // application submitted
   "processing",  // with the authority (police verification, dispatch, …)
+  "approved",    // application approved by the authority (awaiting delivery)
   "completed",   // delivered / done
   "cancelled",   // dropped, refunded, not proceeding
+  "rejected",    // application rejected by the authority
 ];
 
-const OPEN_CASE_STATUSES = CASE_STATUSES.filter((s) => s !== "completed" && s !== "cancelled");
+// Closed cases that don't count against the completion %.
+const CLOSED_NOT_DONE = ["cancelled", "rejected"];
+
+const OPEN_CASE_STATUSES = CASE_STATUSES.filter((s) => s !== "completed" && !CLOSED_NOT_DONE.includes(s));
 
 // Services the operations team tracks — the website's services plus work that
 // only exists on the operations side (sheet tab "COMPLAINT COPY").
@@ -44,4 +49,4 @@ function canonicalService(raw) {
   return "Other";
 }
 
-module.exports = { CASE_STATUSES, OPEN_CASE_STATUSES, OPS_SERVICES, canonicalService };
+module.exports = { CASE_STATUSES, OPEN_CASE_STATUSES, CLOSED_NOT_DONE, OPS_SERVICES, canonicalService };
