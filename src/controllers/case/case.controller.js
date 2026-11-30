@@ -293,6 +293,25 @@ exports.updateCase = async (req, res) => {
   }
 };
 
+// POST /cases/:id/comments  { text, author } — appends one comment ($push, so
+// older comments and their times are never rewritten).
+exports.addCaseComment = async (req, res) => {
+  try {
+    const text = String(req.body.text || "").trim();
+    if (!text) return res.status(400).json({ success: false, message: "Comment is empty" });
+    const author = String(req.body.author || "").trim().slice(0, 80);
+    const c = await Case.findByIdAndUpdate(
+      req.params.id,
+      { $push: { comments: { text: text.slice(0, 2000), author, createdAt: new Date() } } },
+      { new: true }
+    );
+    if (!c) return res.status(404).json({ success: false, message: "Case not found" });
+    return res.json({ success: true, data: c.toJSON() });
+  } catch (err) {
+    return res.status(400).json({ success: false, message: "Invalid case id" });
+  }
+};
+
 exports.deleteCase = async (req, res) => {
   try {
     const c = await Case.findByIdAndDelete(req.params.id);

@@ -11,6 +11,7 @@ const {
   createCaseFromLead,
   importCases,
   handOverAllPending,
+  addCaseComment,
 } = require("../../controllers/case/case.controller");
 
 const router = express.Router();
@@ -26,6 +27,7 @@ router.get("/by-lead/:leadId", getCaseByLead);
 router.get("/", listCases);
 router.get("/:id/secret", getCaseSecret);
 router.get("/:id", getCase);
+router.post("/:id/comments", addCaseComment);
 router.patch("/:id", updateCase);
 router.delete("/:id", deleteCase);
 

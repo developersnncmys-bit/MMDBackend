@@ -42,7 +42,16 @@ const caseSchema = new mongoose.Schema(
     extraAmount: { type: Number, default: 0 }, // govt / tatkal / extra fee ("3500+2000")
     paymentMode: { type: String, default: "" },
 
-    remarks: { type: String, default: "" },
+    remarks: { type: String, default: "" }, // old single remark (before comments)
+    // Comments: who wrote what, when — newest added last.
+    comments: [
+      {
+        _id: false,
+        text: { type: String, required: true, trim: true },
+        author: { type: String, default: "" },
+        createdAt: { type: Date, default: Date.now },
+      },
+    ],
     completedAt: { type: Date },
     createdBy: { type: String, default: "" },
   },
