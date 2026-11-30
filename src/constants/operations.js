@@ -17,10 +17,11 @@ const CASE_STATUSES = [
   "rejected",    // application rejected by the authority
 ];
 
-// Closed cases that don't count against the completion %.
-const CLOSED_NOT_DONE = ["cancelled", "rejected"];
+// Finished cases: each keeps its own status, but all of them count as done
+// (completion %, "completed" totals) and none is open any more.
+const DONE_STATUSES = ["approved", "completed", "rejected", "cancelled"];
 
-const OPEN_CASE_STATUSES = CASE_STATUSES.filter((s) => s !== "completed" && !CLOSED_NOT_DONE.includes(s));
+const OPEN_CASE_STATUSES = CASE_STATUSES.filter((s) => !DONE_STATUSES.includes(s));
 
 // Services the operations team tracks — the website's services plus work that
 // only exists on the operations side (sheet tab "COMPLAINT COPY").
@@ -49,4 +50,4 @@ function canonicalService(raw) {
   return "Other";
 }
 
-module.exports = { CASE_STATUSES, OPEN_CASE_STATUSES, CLOSED_NOT_DONE, OPS_SERVICES, canonicalService };
+module.exports = { CASE_STATUSES, OPEN_CASE_STATUSES, DONE_STATUSES, OPS_SERVICES, canonicalService };

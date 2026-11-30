@@ -1,5 +1,5 @@
 const Case = require("../../models/case/Case");
-const { CASE_STATUSES, CLOSED_NOT_DONE, canonicalService } = require("../../constants/operations");
+const { CASE_STATUSES, DONE_STATUSES, canonicalService } = require("../../constants/operations");
 
 // Fields the panel may set on a case.
 const EDITABLE = [
@@ -11,6 +11,7 @@ const EDITABLE = [
 
 const IST_OFFSET = "+05:30";
 const MONTH_RE = /^\d{4}-\d{2}$/;
+const YEAR_RE = /^\d{4}$/;
 
 // Start/end of a calendar month in India time, as Dates.
 function monthRange(month) {
@@ -226,7 +227,7 @@ exports.listCases = async (req, res) => {
     }
     if (service) q.service = service;
     if (status) q.status = status;
-    if (open === "1") q.status = { $nin: ["completed", ...CLOSED_NOT_DONE] };
+    if (open === "1") q.status = { $nin: DONE_STATUSES };
     if (handledBy) q.handledBy = handledBy;
     if (search) {
       const rx = new RegExp(String(search).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
@@ -281,8 +282,8 @@ exports.updateCase = async (req, res) => {
     }
     // Stamp the completion date the first time a case is completed; clear it
     // if the case is reopened, so monthly "completed" counts stay honest.
-    if (u.status === "completed" && c.status !== "completed") u.completedAt = new Date();
-    if (u.status && u.status !== "completed") u.completedAt = undefined;
+    if (DONE_STATUSES.includes(u.status) && !DONE_STATUSES.includes(c.status)) u.completedAt = new Date();
+    if (u.status && !DONE_STATUSES.includes(u.status)) u.completedAt = undefined;
     Object.assign(c, u);
     await c.save();
     return res.json({ success: true, message: "Case updated", data: c.toJSON() });
@@ -317,21 +318,21 @@ function summarize(rows) {
     amount += money(r);
     serviceFee += Number(r.amount) || 0;
     govtFee += Number(r.extraAmount) || 0;
-    if (r.status === "completed") {
+    if (DONE_STATUSES.includes(r.status)) {
       completedAmount += money(r);
       completedServiceFee += Number(r.amount) || 0;
       completedGovtFee += Number(r.extraAmount) || 0;
     }
   }
   const total = rows.length;
-  const completed = byStatus.completed || 0;
+  // Approved, completed, rejected and cancelled all count as done.
+  const completed = DONE_STATUSES.reduce((n, s) => n + (byStatus[s] || 0), 0);
   const cancelled = byStatus.cancelled || 0;
   const rejected = byStatus.rejected || 0;
-  const live = total - cancelled - rejected; // cancelled / rejected cases don't count against completion
   return {
     total, completed, cancelled, rejected,
-    open: live - completed,
-    completionPct: live > 0 ? Math.round((completed / live) * 100) : 0,
+    open: total - completed,
+    completionPct: total > 0 ? Math.round((completed / total) * 100) : 0,
     amount, completedAmount, byStatus,
     serviceFee, govtFee, completedServiceFee, completedGovtFee,
   };
@@ -352,16 +353,22 @@ function groupBy(rows, key, pretty = true) {
   return new Map([...m.values()].map((g) => [g.label, g.list]));
 }
 
-// GET /cases/stats?month=YYYY-MM  (defaults to the current month, India time)
+// GET /cases/stats?month=YYYY-MM | YYYY | all  (defaults to the current month, India time)
 exports.getCaseStats = async (req, res) => {
   try {
     await applyLeadRulesOnce();
-    const month = MONTH_RE.test(String(req.query.month || "")) ? req.query.month : currentMonth();
+    const p = String(req.query.month || "");
+    const period = MONTH_RE.test(p) || YEAR_RE.test(p) || p === "all" ? p : currentMonth();
+    // The last month the trend shows: the month itself, December of the year, or now.
+    const month = MONTH_RE.test(period) ? period : period === "all" ? currentMonth() : `${period}-12`;
     const fields = "date status service appType scheme category handledBy amount extraAmount";
 
-    // Selected month
-    const { start, end } = monthRange(month);
-    const rows = await Case.find({ date: { $gte: start, $lt: end } }, fields).lean();
+    // Selected period: one month, one year (IST), or everything
+    const { end } = monthRange(month);
+    const range = period === "all" ? {}
+      : YEAR_RE.test(period) ? { date: { $gte: monthRange(`${period}-01`).start, $lt: end } }
+      : { date: { $gte: monthRange(period).start, $lt: end } };
+    const rows = await Case.find(range, fields).lean();
 
     // Breakdowns of one group: by type (Fresh / Re-issue), application type
     // (Normal / Tatkal) and category (Adult / Minor).
@@ -382,10 +389,10 @@ exports.getCaseStats = async (req, res) => {
       handledBy, ...summarize(list), byService: services(list),
     })).sort((a, b) => b.total - a.total);
 
-    // Six-month trend ending at the selected month
+    // Trend: six months ending at the selected month; for a year or all time, twelve months.
     const [y, m] = month.split("-").map(Number);
     const months = [];
-    for (let i = 5; i >= 0; i--) {
+    for (let i = MONTH_RE.test(period) ? 5 : 11; i >= 0; i--) {
       const d = new Date(Date.UTC(y, m - 1 - i, 1));
       months.push(d.toISOString().slice(0, 7));
     }
@@ -401,11 +408,11 @@ exports.getCaseStats = async (req, res) => {
     });
 
     // Everything still open, whatever month it started in (the real backlog)
-    const backlog = await Case.countDocuments({ status: { $nin: ["completed", ...CLOSED_NOT_DONE] } });
+    const backlog = await Case.countDocuments({ status: { $nin: DONE_STATUSES } });
 
     return res.json({
       success: true,
-      data: { month, summary: summarize(rows), byService, byHandler, trend, backlog },
+      data: { month: period, summary: summarize(rows), byService, byHandler, trend, backlog },
     });
   } catch (err) {
     console.error("getCaseStats error:", err);
@@ -503,7 +510,7 @@ exports.importCases = async (req, res) => {
       if (!u.name || !String(u.name).trim()) { errors.push({ row: i + 1, reason: "No customer name" }); continue; }
       if (!u.service) u.service = "Other";
       if (!u.date || isNaN(u.date.getTime())) u.date = new Date();
-      if (u.status === "completed") u.completedAt = u.date;
+      if (DONE_STATUSES.includes(u.status)) u.completedAt = u.date;
       splitPanFees(u); // PAN: ₹350 -> govt ₹107 + MMD ₹243 when no govt fee is given
 
       // Same customer as a converted lead (same mobile + service)? Then this row
