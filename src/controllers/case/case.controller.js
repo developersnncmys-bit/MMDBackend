@@ -357,21 +357,30 @@ exports.getCaseStats = async (req, res) => {
   try {
     await applyLeadRulesOnce();
     const month = MONTH_RE.test(String(req.query.month || "")) ? req.query.month : currentMonth();
-    const fields = "date status service appType scheme handledBy amount extraAmount";
+    const fields = "date status service appType scheme category handledBy amount extraAmount";
 
     // Selected month
     const { start, end } = monthRange(month);
     const rows = await Case.find({ date: { $gte: start, $lt: end } }, fields).lean();
 
-    const byService = [...groupBy(rows, "service", false)].map(([service, list]) => ({
+    // Breakdowns of one group: by type (Fresh / Re-issue), application type
+    // (Normal / Tatkal) and category (Adult / Minor).
+    const split = (list, key) => [...groupBy(list, key)].map(([type, l]) => ({ type, ...summarize(l) }))
+      .sort((a, b) => b.total - a.total);
+    const services = (list) => [...groupBy(list, "service", false)].map(([service, l]) => ({
       service,
-      ...summarize(list),
-      byType: [...groupBy(list, "appType")].map(([type, l]) => ({ type, ...summarize(l) }))
-        .sort((a, b) => b.total - a.total),
+      ...summarize(l),
+      byType: split(l, "appType"),
+      byScheme: split(l, "scheme"),
+      byCategory: split(l, "category"),
     })).sort((a, b) => b.total - a.total);
 
-    const byHandler = [...groupBy(rows, "handledBy")].map(([handledBy, list]) => ({ handledBy, ...summarize(list) }))
-      .sort((a, b) => b.total - a.total);
+    const byService = services(rows);
+
+    // Each team member, with the services (and their types) they handled.
+    const byHandler = [...groupBy(rows, "handledBy")].map(([handledBy, list]) => ({
+      handledBy, ...summarize(list), byService: services(list),
+    })).sort((a, b) => b.total - a.total);
 
     // Six-month trend ending at the selected month
     const [y, m] = month.split("-").map(Number);
